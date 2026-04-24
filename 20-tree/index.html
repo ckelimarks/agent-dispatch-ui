@@ -950,14 +950,67 @@ const SEED_NODES = {
 };
 
 // Files that can grow into each entity as agents work
-const GROWTH_FILES = {
-  sutra:      [['ATLAS.md','doc'],['SKILLS.md','doc'],['MEMORY.md','note'],['NARRATIVES.md','doc'],['Projects/brandywine/CLAUDE.md','code'],['.claude/hooks/','code'],['ROUTINES.md','doc'],['PLANS.md','decision']],
-  lovenotes:  [['billing.ts','code'],['pairs.tsx','code'],['chat-ui.tsx','code'],['match-algo.ts','code'],['nps-survey.md','doc'],['push-notif.ts','code'],['feed.tsx','code'],['icebreakers.ts','code'],['daily-prompt.ts','code'],['paywall.tsx','code']],
-  prototypes: [['19-canvas','code'],['20-lanes','code'],['atlas-v2.md','doc'],['sutra-v2.md','doc'],['ctx-benchmark','code'],['dispatch-bench','code']],
-  content:    [['thread-sutra.md','doc'],['video-script.md','doc'],['newsletter-015.md','doc'],['essay-draft-2.md','doc'],['podcast-notes.md','note']],
-  brandywine: [['market-report.md','doc'],['timeline.md','doc'],['counter-offer.md','decision'],['client-brief.md','doc']],
-  biosync:    [['proposal-v2.md','doc'],['scope-final.md','decision'],['invoice-draft.md','doc']],
-  contrarian: [],
+// Tree structure: hierarchical folders with path-based heat
+const TREE_STRUCTURE = {
+  sutra: {
+    'ATLAS.md': { kind: 'doc', depth: 1 },
+    'SKILLS.md': { kind: 'doc', depth: 1 },
+    'MEMORY.md': { kind: 'note', depth: 1 },
+    'Projects': { kind: 'folder', depth: 1, children: {
+      'brandywine': { kind: 'folder', depth: 2, children: {
+        'CLAUDE.md': { kind: 'code', depth: 3 }
+      }}
+    }},
+  },
+  lovenotes: {
+    'billing.ts': { kind: 'code', depth: 1 },
+    'chat-ui': { kind: 'folder', depth: 1, children: {
+      'pairs.tsx': { kind: 'code', depth: 2 },
+      'match.ts': { kind: 'code', depth: 2 },
+      'feed.tsx': { kind: 'code', depth: 2 },
+    }},
+    'nps-survey.md': { kind: 'doc', depth: 1 },
+  },
+  prototypes: {
+    'agent-dispatch-ui': { kind: 'folder', depth: 1, children: {
+      '19-canvas': { kind: 'code', depth: 2 },
+      '20-tree': { kind: 'code', depth: 2 },
+      '01-mission-control': { kind: 'code', depth: 2 },
+    }},
+    'sketches': { kind: 'folder', depth: 1, children: {
+      'atlas-v2.md': { kind: 'doc', depth: 2 },
+      'sutra-v2.md': { kind: 'doc', depth: 2 },
+    }},
+    'benchmarks': { kind: 'folder', depth: 1, children: {
+      'ctx-benchmark': { kind: 'code', depth: 2 },
+      'dispatch-bench': { kind: 'code', depth: 2 },
+    }},
+  },
+  content: {
+    'threads': { kind: 'folder', depth: 1, children: {
+      'thread-sutra.md': { kind: 'doc', depth: 2 },
+    }},
+    'video-script.md': { kind: 'doc', depth: 1 },
+    'newsletter-015.md': { kind: 'doc', depth: 1 },
+  },
+  brandywine: {
+    'market-report.md': { kind: 'doc', depth: 1 },
+    'timeline.md': { kind: 'doc', depth: 1 },
+    'counter-offer.md': { kind: 'decision', depth: 1 },
+  },
+  biosync: {
+    'proposal-v2.md': { kind: 'doc', depth: 1 },
+    'scope-final.md': { kind: 'decision', depth: 1 },
+  },
+  contrarian: {},
+};
+
+// LOD thresholds: which depth to show at each zoom level
+const LOD_THRESHOLDS = {
+  veryFar: { maxDepth: 0, minScale: 0.0 },    // entity only, scale < 0.5
+  far: { maxDepth: 1, minScale: 0.5 },        // entity + folder level, 0.5-0.8
+  mid: { maxDepth: 2, minScale: 0.8 },        // entity + folder + file, 0.8-1.5
+  close: { maxDepth: 3, minScale: 1.5 },      // full tree visible, 1.5+
 };
 
 const AGENT_NAMES = ['Kit','Nova','Axel','Pax','Mira','Oren','Vex','Ilo'];
@@ -977,7 +1030,7 @@ const STATUS_ALPHA  = { active: 0.95, warm: 0.72, dormant: 0.45 };
 // ---------- State ----------
 const state = {
   entities: {},      // by id: { ...meta, cx, cy, nodes: [], edges: [] }
-  nodes: {},         // by nid: { x, y, kind, label, entity }
+  nodes: {},         // by nid: { x, y, kind, label, entity, depth, path: ['parent','child'] }
   agents: [],        // { id, name, label, state, entity, x, y, targetNode, t }
   selected: null,    // entity id
   hoverEntity: null,
@@ -988,6 +1041,10 @@ const state = {
   spawnAnim: {},         // nid → { startTick } — new node pop-in animation
   growthTimer: 0,        // ticks since last growth
   growthInterval: 480,   // ~8s at 60fps
+  // Working context: path like ['prototypes', 'agent-dispatch-ui', '20-tree']
+  activePath: ['prototypes', 'agent-dispatch-ui', '20-tree'],
+  // LOD level
+  lodLevel: 'far',
   // Camera
   cam: { x: 0, y: 0, scale: 1, targetX: 0, targetY: 0, targetScale: 1 },
   // Interaction
