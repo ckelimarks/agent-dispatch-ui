@@ -1286,6 +1286,42 @@ function buildNexus(entity, seeds) {
 const BUILDERS = { hub: buildHub, branching: buildBranching, pair: buildPair, seal: buildSeal, stream: buildStream, nexus: buildNexus };
 
 // ---------- Seed constellations ----------
+// ---------- Tree helpers ----------
+function flattenTree(tree, maxDepth = 999, path = [], basePath = state.activePath) {
+  const nodes = [];
+  const walk = (obj, depth, currentPath) => {
+    if (depth > maxDepth) return;
+    Object.entries(obj).forEach(([key, val]) => {
+      const newPath = [...currentPath, key];
+      const isActive = newPath.every((p, i) => basePath[i] === p);
+      const depthInActive = isActive ? basePath.length - newPath.length : -1; // how many levels deep in active path
+      nodes.push({
+        label: key,
+        kind: val.kind || 'file',
+        depth: depth,
+        path: newPath,
+        isActive,
+        depthInActive,
+        children: val.children ? Object.keys(val.children).length : 0,
+      });
+      if (val.children) walk(val.children, depth + 1, newPath);
+    });
+  };
+  walk(tree, 1, path);
+  return nodes;
+}
+
+function getLODLevel(scale) {
+  if (scale < 0.5) return 'veryFar';
+  if (scale < 0.8) return 'far';
+  if (scale < 1.5) return 'mid';
+  return 'close';
+}
+
+function updateLOD() {
+  state.lodLevel = getLODLevel(state.cam.targetScale);
+}
+
 function seedConstellations() {
   ENTITIES.forEach(e => {
     state.entities[e.id] = { ...e, cx: e.wx, cy: e.wy, nodeIds: [], edges: [] };
@@ -1294,11 +1330,18 @@ function seedConstellations() {
     const entity = state.entities[eid];
     const built = BUILDERS[entity.form](entity, seeds);
     built.nodes.forEach(n => {
+      // Add tree info to each node
+      n.treeDepth = 1; // from seed
+      n.treePath = [eid, n.label.split('/')[0]];
+      // Calculate heat: distance from active path
+      const inActivePath = state.activePath.some(p => n.label.includes(p));
+      n.pathHeat = inActivePath ? 1.0 : 0.4;
       state.nodes[n.id] = n;
       entity.nodeIds.push(n.id);
     });
     entity.edges = built.edges;
   });
+  updateLOD();
 }
 
 // ---------- Seed agents ----------
@@ -1503,9 +1546,12 @@ const KIND_ALPHA     = { code: 1.0, doc: 0.78, decision: 1.0, note: 0.58, core: 
 function drawNodes(e) {
   const bright = STATUS_BRIGHT[e.status];
   const alpha  = STATUS_ALPHA[e.status];
+  const lod = LOD_THRESHOLDS[state.lodLevel];
   e.nodeIds.forEach(nid => {
     const n = state.nodes[nid];
     if (!n) return;
+    // LOD filtering: skip nodes beyond max depth for current zoom
+    if ((n.treeDepth || 1) > lod.maxDepth) return;
     const pos = worldToScreen(n.x, n.y);
     const isCore = n.isCore;
     const kind   = isCore ? 'core' : (n.kind || 'note');
@@ -1943,6 +1989,8 @@ function tick() {
   state.cam.scale += (state.cam.targetScale - state.cam.scale) * k;
   // Update zoom label
   updateZoomLabel();
+  // Update LOD level based on current zoom
+  updateLOD();
 
   // Recompute nodeActivity from current agent positions
   state.nodeActivity = {};
@@ -1959,7 +2007,19 @@ function tick() {
     if (a.t >= 1) {
       const ent = state.entities[a.entity];
       const opts = ent.nodeIds.filter(n => n !== a.targetNode);
-      const nextId = opts[Math.floor(Math.random() * opts.length)] || a.targetNode;
+      // Weighted selection: bias toward active path nodes
+      const weighted = opts.map(nid => {
+        const n = state.nodes[nid];
+        const heat = n.pathHeat || 0.4; // high if in active path
+        return { nid, weight: heat };
+      });
+      const totalWeight = weighted.reduce((s, w) => s + w.weight, 0);
+      let rand = Math.random() * totalWeight;
+      let nextId = opts[0];
+      for (const w of weighted) {
+        rand -= w.weight;
+        if (rand <= 0) { nextId = w.nid; break; }
+      }
       a.prevNode = a.targetNode;
       a.targetNode = nextId;
       a.t = 0;
